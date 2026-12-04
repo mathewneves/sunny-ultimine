@@ -66,7 +66,8 @@ pub fn send_mode_changed(host: &mut dyn ClientHost, next: bool) {
     let _ = host.send_payload_to_server(&PayloadId(CH_MODE_CHANGED.into()), PayloadBytes(bytes));
 }
 
-/// Sends `SendShapeMsg` from the server to `player`, truncating any position list to [`MAX_SHAPE_POSITIONS`].
+/// Sends `SendShapeMsg` from the server to `player`, truncating any position list to
+/// [`MAX_SHAPE_POSITIONS`]. This is only the preview, so the client's block count is capped there too.
 pub fn send_shape(
     host: &mut dyn ServerHost,
     player: PlayerRef,

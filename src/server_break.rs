@@ -21,6 +21,9 @@ use crate::server_world::{
 };
 use crate::state::{ActiveBreakSession, ModState, epoch_millis, face_from_block_face};
 
+/// `exhaustion_per_block` is counted in 1/200ths of a game exhaustion point.
+const EXHAUSTION_SCALE: f64 = 0.005;
+
 /// Clears `ModState::active_break` when dropped, so a panic or early return never leaves it set.
 struct ActiveBreakGuard<'a>(&'a ModState);
 
@@ -89,7 +92,7 @@ pub fn execute_ultimine_break(
         return false;
     }
     let creative = player.is_creative(host).unwrap_or(false);
-    let xp_per_block = effective_experience(host, player, &cfg);
+    let xp_per_block = effective_experience(host, player, cfg.experience_per_block);
     let exhaustion = effective_exhaustion(host, player, &cfg);
     let tag_index = Arc::clone(&state.server().tag_index);
     let selected: Vec<_> = blocks
@@ -137,7 +140,7 @@ pub fn execute_ultimine_break(
         }
         blocks_mined += 1;
         if !creative {
-            player.add_exhaustion(host, (exhaustion * 0.005) as f32);
+            player.add_exhaustion(host, (exhaustion * EXHAUSTION_SCALE) as f32);
             if player
                 .food(host)
                 .is_some_and(|f| f.level <= 0 || f.exhaustion / 4.0 > f.saturation + f.level as f32)

@@ -1,11 +1,12 @@
 //! Shared state, constants, and core/API type conversions for Sunny Ultimine.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mod_api::{BlockFace, ItemStack};
+use mod_api::{BlockFace, BlockKey, ItemStack, TagKey};
 use sunny_ultimine_core::config::{ClientConfig, ServerConfig, SyncedServerConfig};
 use sunny_ultimine_core::cooldown::CooldownStore;
 use sunny_ultimine_core::outline::Edge;
@@ -135,12 +136,16 @@ pub struct TagIndex {
     pub discovered_block_tags: Vec<String>,
     /// True if `merge_tags` contains `"*"` (match any non-air/non-liquid/non-BE block).
     pub shapeless_any: bool,
-    /// Concrete tag IDs resolved from `merge_tags`.
-    pub shapeless_tags: Vec<String>,
+    /// Tag keys resolved from `merge_tags`, so the shape search never re-parses tag names.
+    pub shapeless_tags: Vec<TagKey<BlockKey>>,
     /// True if `merge_tags_shaped` contains `"*"`.
     pub shaped_any: bool,
-    /// Concrete tag IDs resolved from `merge_tags_shaped`.
-    pub shaped_tags: Vec<String>,
+    /// Tag keys resolved from `merge_tags_shaped`.
+    pub shaped_tags: Vec<TagKey<BlockKey>>,
+    /// `#sunny_ultimine:block_whitelist`'s key; `None` until resolved (or if no slot was free).
+    pub whitelist: Option<TagKey<BlockKey>>,
+    /// `#sunny_ultimine:excluded_blocks`'s key; `None` until resolved (or if no slot was free).
+    pub excluded: Option<TagKey<BlockKey>>,
     /// True when `#sunny_ultimine:block_whitelist` has no members (meaning all blocks allowed).
     pub whitelist_empty: bool,
     /// True when the tag index needs refreshing against current server config & tags.
@@ -155,6 +160,8 @@ impl Default for TagIndex {
             shapeless_tags: Vec::new(),
             shaped_any: true,
             shaped_tags: Vec::new(),
+            whitelist: None,
+            excluded: None,
             whitelist_empty: true,
             dirty: true,
         }
@@ -166,6 +173,8 @@ impl Default for TagIndex {
 pub struct ServerState {
     /// Server configuration loaded from `sunny_ultimine-server.toml` and modified via `/sunny_ultimine config`.
     pub config: ServerConfig,
+    /// Where the loader read `config` from (possibly the world's `serverconfig/`); `None` while unloaded.
+    pub config_path: Option<PathBuf>,
     /// Per-player runtime data keyed by UUID.
     pub players: HashMap<u128, PlayerUltimineData>,
     /// Last Ultimine timestamp in epoch milliseconds per player UUID.
@@ -202,7 +211,9 @@ pub struct ClientState {
     pub shape: ShapeId,
     /// Blocks currently selected for outline rendering (capped to `config.render_outline`).
     pub shape_blocks: Vec<[i32; 3]>,
-    /// Total count of blocks selected on the server before outline truncation.
+    /// Count of positions the server sent, before the `render_outline` cap. The wire format caps
+    /// a list at `MAX_SHAPE_POSITIONS` (32768), so a larger selection (max_blocks plus the
+    /// attribute can reach 65536) reads as 32768; breaking still uses the server's full list.
     pub actual_blocks: usize,
     /// Cached merged silhouette edges for `shape_blocks`.
     pub cached_edges: Vec<Edge>,

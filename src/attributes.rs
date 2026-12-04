@@ -74,7 +74,8 @@ pub fn effective_exhaustion(host: &dyn Host, player: PlayerRef, cfg: &ServerConf
     (cfg.exhaustion_per_block + attr(host, player, ATTR_EXHAUSTION)).max(0.0)
 }
 
-/// `experience_per_block` plus the player's modifier, at least 0.
-pub fn effective_experience(host: &dyn Host, player: PlayerRef, cfg: &ServerConfig) -> f64 {
-    (cfg.experience_per_block + attr(host, player, ATTR_EXPERIENCE)).max(0.0)
+/// `experience_per_block` plus the player's modifier, at least 0. Takes the bare value so the
+/// client can pass its synced copy (the attribute is syncable, so both sides agree).
+pub fn effective_experience(host: &dyn Host, player: PlayerRef, experience_per_block: f64) -> f64 {
+    (experience_per_block + attr(host, player, ATTR_EXPERIENCE)).max(0.0)
 }

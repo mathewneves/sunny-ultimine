@@ -1,15 +1,17 @@
 //! Client keybindings, input handling, the client-side "can ultimine" check and HUD line building.
 
 use mod_api::{
-    ClientHost, EquipmentSlot, Flow, HostBlockStates, Identifier, ItemStack, KeyConflictContext,
-    KeyRegistration, MouseScrollingEvent, PlayerRef, Registrar,
+    ClientHost, Flow, HostBlockStates, ItemStack, KeyConflictContext, KeyRegistration,
+    MouseScrollingEvent, PlayerRef, Registrar,
 };
 use sunny_ultimine_core::config::{ClientConfig, SyncedServerConfig};
 use sunny_ultimine_core::cooldown::is_on_cooldown_until;
 use sunny_ultimine_core::shapes::ShapeId;
 use sunny_ultimine_core::status::CanUltimineResult;
 
+use crate::attributes::effective_experience;
 use crate::net;
+use crate::server_world::{holds_excluded_tool, is_tool, main_and_offhand};
 use crate::state::{HudLine, MOD_ID, ModState, epoch_millis};
 
 /// Activation key id (hold to ultimine).
@@ -227,37 +229,6 @@ pub fn on_client_disconnecting(state: &ModState) {
     state.client().reset_world_state();
 }
 
-fn item_tag(host: &dyn ClientHost, stack: Option<&ItemStack>, tag: &str) -> bool {
-    let Some(stack) = stack else { return false };
-    let tags = host.tags();
-    Identifier::parse(tag)
-        .ok()
-        .and_then(|id| tags.key(&id))
-        .and_then(|key| tags.is_in_tag(stack.item(), key))
-        .unwrap_or(false)
-}
-
-fn is_blocked_tool(
-    host: &dyn ClientHost,
-    main: Option<&ItemStack>,
-    off: Option<&ItemStack>,
-) -> bool {
-    item_tag(host, main, "sunny_ultimine:excluded_tools/strict")
-        || item_tag(host, off, "sunny_ultimine:excluded_tools/strict")
-        || item_tag(host, main, "sunny_ultimine:excluded_tools")
-}
-
-fn is_valid_client_tool(host: &dyn ClientHost, stack: &ItemStack) -> bool {
-    stack
-        .components()
-        .is_some_and(|c| c.as_nbt().contains_key(&"minecraft:tool".into()))
-        || host
-            .item_default_component(stack.item(), "minecraft:tool")
-            .is_some()
-        || host.max_damage(stack.item()).unwrap_or(0) > 0
-        || item_tag(host, Some(stack), "sunny_ultimine:included_tools")
-}
-
 /// The local player's Ultimine status, mirroring the server's checks with synced rules.
 fn can_ultimine_status(
     host: &dyn ClientHost,
@@ -275,11 +246,11 @@ fn can_ultimine_status(
     if !creative && player.food(host).is_some_and(|f| f.level <= 0) {
         return CanUltimineResult::NoFood;
     }
+    let xp_per_block = effective_experience(host, player, server_cfg.experience_per_block);
     if !creative
-        && server_cfg.experience_per_block > 0.0
+        && xp_per_block > 0.0
         && player.experience(host).is_some_and(|xp| {
-            (sunny_ultimine_core::xp::player_xp(xp.level, xp.progress) as f64)
-                < server_cfg.experience_per_block
+            (sunny_ultimine_core::xp::player_xp(xp.level, xp.progress) as f64) < xp_per_block
         })
     {
         return CanUltimineResult::NoExperience;
@@ -287,15 +258,10 @@ fn can_ultimine_status(
     let Some(living) = host.living(player.entity()) else {
         return CanUltimineResult::NoBlockTargeted;
     };
-    let main = living
-        .with_equipment(host, EquipmentSlot::MainHand, |s| s.project())
-        .flatten();
-    let off = living
-        .with_equipment(host, EquipmentSlot::OffHand, |s| s.project())
-        .flatten();
-    if is_blocked_tool(host, main.as_ref(), off.as_ref()) {
+    if holds_excluded_tool(host, player) {
         return CanUltimineResult::BlockedTool;
     }
+    let (main, _) = main_and_offhand(host, player);
     let reach = living
         .attribute_value(host, "minecraft:block_interaction_range")
         .unwrap_or(4.5)
@@ -303,7 +269,7 @@ fn can_ultimine_status(
     let Some(hit) = host.raycast(reach as f32) else {
         return CanUltimineResult::NoBlockTargeted;
     };
-    if server_cfg.require_tool && !main.as_ref().is_some_and(|s| is_valid_client_tool(host, s)) {
+    if server_cfg.require_tool && !main.as_ref().is_some_and(|s| is_tool(host, s)) {
         return CanUltimineResult::NoTool;
     }
     if server_cfg.require_valid_tool_for_block

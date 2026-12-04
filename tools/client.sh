@@ -8,7 +8,8 @@ set -eu
 data="${SUNRISE_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/sunrise/launcher}"
 build="${SUNNY_ULTIMINE_BUILD:-$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["instances"][sys.argv[2]]["version"])' "$data/instances.json" "${SUNNY_ULTIMINE_INSTANCE:-sunny-ultimine}")}"
 pin="$(sed -n 's/^sunrise = "\(.......\).*"/\1/p' "$(dirname "$0")/../sunrise-mod.toml")"
-base="$(ls -d "$data"/versions/nightly-*-"$pin" | tail -1)"
+base="$(ls -d "$data"/versions/nightly-*-"$pin" "$data"/versions/dev-*-"$pin" 2>/dev/null | tail -1)"
+[ -n "$base" ] || { echo "client.sh: no nightly-*-$pin or dev-*-$pin under $data/versions" >&2; exit 1; }
 ctl="$data/versions/$build/sunrise-ctl"
 cache="${SUNRISE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/sunrise}/sunny-ultimine"
 sock="${TMPDIR:-/tmp}/sunny-ultimine-client${SUNNY_ULTIMINE_CLIENT:+-$SUNNY_ULTIMINE_CLIENT}.sock"

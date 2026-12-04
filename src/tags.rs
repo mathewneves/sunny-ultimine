@@ -4,7 +4,7 @@ use std::sync::{Arc, PoisonError};
 
 use mod_api::{
     BlockKey, FileToIdConverter, Host, Identifier, ItemStack, ReloadResourceError,
-    ServerReloadContext, ServerReloadListener, ServerReloadListeners, TagMembers,
+    ServerReloadContext, ServerReloadListener, ServerReloadListeners, TagKey, TagMembers,
 };
 use sunny_ultimine_core::matcher::{TagMatchSpec, resolve_tag_patterns};
 
@@ -77,10 +77,13 @@ pub fn mark_tags_dirty(state: &ModState) {
     Arc::make_mut(&mut state.server().tag_index).dirty = true;
 }
 
-fn split_spec(spec: TagMatchSpec) -> (bool, Vec<String>) {
+fn split_spec(host: &dyn Host, spec: TagMatchSpec) -> (bool, Vec<TagKey<BlockKey>>) {
     match spec {
         TagMatchSpec::AnyBlock => (true, Vec::new()),
-        TagMatchSpec::Tags(tags) => (false, tags),
+        TagMatchSpec::Tags(tags) => (
+            false,
+            tags.iter().filter_map(|t| block_tag_key(host, t)).collect(),
+        ),
     }
 }
 
@@ -109,13 +112,13 @@ pub fn ensure_tag_index(host: &dyn Host, state: &ModState) {
     };
     known.extend(WELL_KNOWN_BLOCK_TAGS.iter().map(|t| (*t).to_owned()));
 
-    let (shapeless_any, shapeless_tags) = split_spec(resolve_tag_patterns(&merge_tags, &known));
-    let (shaped_any, shaped_tags) = split_spec(resolve_tag_patterns(&merge_tags_shaped, &known));
-    let tags = host.tags();
-    let whitelist = Identifier::parse(BLOCK_WHITELIST)
-        .ok()
-        .and_then(|id| tags.key(&id))
-        .map(|k| tags.blocks(k));
+    let (shapeless_any, shapeless_tags) =
+        split_spec(host, resolve_tag_patterns(&merge_tags, &known));
+    let (shaped_any, shaped_tags) =
+        split_spec(host, resolve_tag_patterns(&merge_tags_shaped, &known));
+    let whitelist_key = block_tag_key(host, BLOCK_WHITELIST);
+    let excluded_key = block_tag_key(host, EXCLUDED_BLOCKS);
+    let whitelist = whitelist_key.map(|k| host.tags().blocks(k));
 
     let mut srv = state.server();
     let index = Arc::make_mut(&mut srv.tag_index);
@@ -123,6 +126,8 @@ pub fn ensure_tag_index(host: &dyn Host, state: &ModState) {
     index.shapeless_tags = shapeless_tags;
     index.shaped_any = shaped_any;
     index.shaped_tags = shaped_tags;
+    index.whitelist = whitelist_key;
+    index.excluded = excluded_key;
     index.whitelist_empty = match &whitelist {
         Some(TagMembers::Members(members)) => members.is_empty(),
         _ => true,
@@ -131,9 +136,21 @@ pub fn ensure_tag_index(host: &dyn Host, state: &ModState) {
     index.dirty = matches!(whitelist, None | Some(TagMembers::Unavailable));
 }
 
+/// The block tag key named `tag_str` (no `#`); keys stay valid across reloads.
+pub fn block_tag_key(host: &dyn Host, tag_str: &str) -> Option<TagKey<BlockKey>> {
+    let id = Identifier::parse(tag_str).ok()?;
+    Some(host.tags().key(&id)?.typed())
+}
+
+/// Whether `block` is in `tag`; false for `None` or when tags are unavailable.
+pub fn block_in_tag(host: &dyn Host, block: BlockKey, tag: Option<TagKey<BlockKey>>) -> bool {
+    tag.and_then(|k| block.is_in_tag(host.tags(), k))
+        .unwrap_or(false)
+}
+
 /// Whether `block` is in the block tag `tag_str` (no `#`); false when tags are unavailable.
 pub fn block_in_tag_str(host: &dyn Host, block: BlockKey, tag_str: &str) -> bool {
-    host.block_in_tag(block, tag_str).unwrap_or(false)
+    block_in_tag(host, block, block_tag_key(host, tag_str))
 }
 
 /// Whether `stack`'s item is in the item tag `tag_str` (no `#`); false when tags are unavailable.
@@ -142,6 +159,7 @@ pub fn item_in_tag_str(host: &dyn Host, stack: &ItemStack, tag_str: &str) -> boo
     Identifier::parse(tag_str)
         .ok()
         .and_then(|id| tags.key(&id))
+        .map(|k| k.typed())
         .and_then(|k| tags.is_in_tag(stack.item(), k))
         .unwrap_or(false)
 }

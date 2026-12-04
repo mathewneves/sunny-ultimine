@@ -76,12 +76,16 @@ const COCOA: &str = "minecraft:cocoa";
 const SINGLE_CROP_BLACKLIST: &str = "sunny_ultimine:single_crop_harvesting_blacklist";
 
 fn in_tag(host: &dyn Host, state: BlockState, tag: &str) -> bool {
-    host.block_in_tag(state.block(), tag).unwrap_or(false)
+    crate::tags::block_in_tag_str(host, state.block(), tag)
 }
 
 fn is_liquid(host: &dyn Host, state: BlockState) -> bool {
-    host.state_fluid_state(state).is_some_and(|f| !f.is_empty())
-        && host.state_outline(state).is_some_and(|o| o.is_empty())
+    state
+        .fluid_state(&host.block_states())
+        .is_some_and(|f| !f.is_empty())
+        && state
+            .outline(&host.block_states())
+            .is_some_and(|o| o.is_empty())
 }
 
 /// Whether `state` is a plant (`VegetationBlock` or `CocoaBlock`).

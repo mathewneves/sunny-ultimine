@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use mod_api::{
-    ClientHost, Config, ConfigKind, ConfigLoadingEvent, ConfigPath, ConfigReloadingEvent,
-    ConfigUnloadingEvent, RegisterConfigsEvent, Registrar, SettingChangedEvent, SettingSpec,
+    ConfigEvent, ConfigKind, ConfigSnapshot, ConfigSpec, Host, Registrar, SettingChangedEvent,
+    SettingSpec, SettingValue,
 };
 use sunny_ultimine_core::config::{ClientConfig, PanelPos, ServerConfig};
 
@@ -103,83 +103,66 @@ pub fn register_settings(r: &mut dyn Registrar) {
     }
 }
 
-/// Registers `sunny_ultimine-client.toml` and `sunny_ultimine-server.toml`.
-pub fn on_register_configs(event: &mut RegisterConfigsEvent<'_>) {
-    event.configs.push(
-        Config::new(
-            MOD_ID,
-            ConfigKind::Client,
-            &ClientConfig::default().to_toml(),
-        )
-        .file(CLIENT_CONFIG_FILE),
-    );
-    event.configs.push(
-        Config::new(
-            MOD_ID,
-            ConfigKind::Server,
-            &ServerConfig::default().to_toml(),
-        )
-        .file(SERVER_CONFIG_FILE),
-    );
-}
-
-fn apply_config_text(state: &ModState, mod_id: &str, file: &str, text: &str) {
-    if mod_id != MOD_ID {
-        return;
+/// Registers `sunny_ultimine-client.toml` and `sunny_ultimine-server.toml`, each with its listener.
+pub fn register_configs(r: &mut dyn Registrar, state: &Arc<ModState>) {
+    let cli = Arc::clone(state);
+    let client = move |event: ConfigEvent<'_>, snapshot: &ConfigSnapshot| -> Result<(), String> {
+        if let ConfigEvent::Loading(_) | ConfigEvent::Reloading(_) = event {
+            let mut c = cli.client();
+            c.config = ClientConfig::from_toml(&snapshot.text);
+            c.edges_dirty = true;
+        }
+        Ok(())
+    };
+    let srv = Arc::clone(state);
+    let server = move |event: ConfigEvent<'_>, snapshot: &ConfigSnapshot| -> Result<(), String> {
+        let mut s = srv.server();
+        match event {
+            ConfigEvent::Loading(_) | ConfigEvent::Reloading(_) => {
+                s.config = ServerConfig::from_toml(&snapshot.text);
+                s.config_path = Some(snapshot.path.clone());
+                Arc::make_mut(&mut s.tag_index).dirty = true;
+                s.sync_needed = true;
+            }
+            // The server config is dropped as its server stops.
+            ConfigEvent::Unloading(_) => {
+                s.config = ServerConfig::default();
+                s.config_path = None;
+                Arc::make_mut(&mut s.tag_index).dirty = true;
+                s.players.clear();
+                s.cooldowns.clear();
+                s.sync_needed = false;
+            }
+            _ => {}
+        }
+        Ok(())
+    };
+    let specs: [(ConfigSpec, Arc<mod_api::ConfigListener>); 2] = [
+        (
+            ConfigSpec::new(ConfigKind::Client, ClientConfig::default().to_toml())
+                .file(CLIENT_CONFIG_FILE),
+            Arc::new(client),
+        ),
+        (
+            ConfigSpec::new(ConfigKind::Server, ServerConfig::default().to_toml())
+                .file(SERVER_CONFIG_FILE),
+            Arc::new(server),
+        ),
+    ];
+    for (spec, listener) in specs {
+        r.register_config(spec, Some(listener))
+            .unwrap_or_else(|e| panic!("sunny_ultimine config: {e}"));
     }
-    if file == CLIENT_CONFIG_FILE {
-        let mut cli = state.client();
-        cli.config = ClientConfig::from_toml(text);
-        cli.edges_dirty = true;
-    } else if file == SERVER_CONFIG_FILE {
-        let mut srv = state.server();
-        srv.config = ServerConfig::from_toml(text);
-        Arc::make_mut(&mut srv.tag_index).dirty = true;
-        srv.sync_needed = true;
-    }
 }
 
-/// A config file was read.
-pub fn on_config_loading(state: &ModState, event: &ConfigLoadingEvent<'_>) {
-    apply_config_text(
-        state,
-        &event.config.mod_id,
-        &event.config.file,
-        &event.config.text,
-    );
-}
-
-/// A config file changed on disk.
-pub fn on_config_reloading(state: &ModState, event: &ConfigReloadingEvent<'_>) {
-    apply_config_text(
-        state,
-        &event.config.mod_id,
-        &event.config.file,
-        &event.config.text,
-    );
-}
-
-/// The server config is dropped as its server stops.
-pub fn on_config_unloading(state: &ModState, event: &ConfigUnloadingEvent<'_>) {
-    if event.config.mod_id != MOD_ID || event.config.file != SERVER_CONFIG_FILE {
-        return;
-    }
-    let mut srv = state.server();
-    srv.config = ServerConfig::default();
-    Arc::make_mut(&mut srv.tag_index).dirty = true;
-    srv.players.clear();
-    srv.cooldowns.clear();
-    srv.sync_needed = false;
-}
-
-/// Sets `key` in `cfg` from the value Sunrise keeps; false when the key or value is unknown.
-fn apply_setting(host: &dyn ClientHost, cfg: &mut ClientConfig, key: &str) -> bool {
+/// Sets `key` in `cfg` from its new `value`; false when the key or value kind is unknown.
+fn apply_setting(cfg: &mut ClientConfig, key: &str, value: &SettingValue) -> bool {
     let Some(&(_, kind)) = SETTINGS.iter().find(|(k, _)| *k == key) else {
         return false;
     };
     match kind {
         Toggle => {
-            let Some(v) = host.setting_bool(key) else {
+            let &SettingValue::Toggle(v) = value else {
                 return false;
             };
             match key {
@@ -190,13 +173,13 @@ fn apply_setting(host: &dyn ClientHost, cfg: &mut ClientConfig, key: &str) -> bo
             }
         }
         Position => {
-            let Some(i) = host.setting_choice(key) else {
+            let &SettingValue::Choice(i) = value else {
                 return false;
             };
-            cfg.overlay_pos = PanelPos::from_index(i as usize);
+            cfg.overlay_pos = PanelPos::from_index(i);
         }
         Range(min, max, _) => {
-            let Some(v) = host.setting_f64(key) else {
+            let &SettingValue::Range(v) = value else {
                 return false;
             };
             let v = v.clamp(min, max);
@@ -216,17 +199,12 @@ fn apply_setting(host: &dyn ClientHost, cfg: &mut ClientConfig, key: &str) -> bo
 }
 
 /// The player changed a setting on the Options > Mods page: apply it and save the client TOML.
-pub fn on_setting_changed(
-    host: &mut dyn ClientHost,
-    state: &ModState,
-    event: &SettingChangedEvent<'_>,
-) {
+pub fn on_setting_changed(host: &dyn Host, state: &ModState, event: &SettingChangedEvent<'_>) {
     if event.mod_id != MOD_ID {
         return;
     }
-    // Read the setting before locking; the lock is never held across host calls.
     let mut cfg = state.client().config.clone();
-    if !apply_setting(host, &mut cfg, event.key) {
+    if !apply_setting(&mut cfg, event.key, &event.value) {
         return;
     }
     let text = cfg.to_toml();
@@ -237,9 +215,7 @@ pub fn on_setting_changed(
             cli.edges_dirty = true;
         }
     }
-    let path =
-        ConfigPath::new(CLIENT_CONFIG_FILE).expect("client config file name is a valid path");
-    if let Err(e) = host.config_files().write(&path, text.as_bytes()) {
+    if let Err(e) = std::fs::write(host.config_dir().join(CLIENT_CONFIG_FILE), text) {
         eprintln!("[sunny_ultimine] writing {CLIENT_CONFIG_FILE}: {e:?}");
     }
 }

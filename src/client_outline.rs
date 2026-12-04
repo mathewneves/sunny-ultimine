@@ -1,6 +1,6 @@
 //! World outline of the blocks the current Ultimine selection will mine.
 
-use mod_api::{RenderLevelStage, RenderLevelStageEvent, WorldDepth, WorldLine};
+use mod_api::{SubmitCustomGeometryEvent, WorldDepth, WorldLine};
 use sunny_ultimine_core::outline::extract_merged_edges;
 
 use crate::state::ModState;
@@ -9,15 +9,7 @@ use crate::state::ModState;
 const INFLATE: f64 = 0.005;
 
 /// Draws the merged outline: solid depth-tested lines plus faint see-through lines.
-pub fn on_render_level_stage(state: &ModState, event: &mut RenderLevelStageEvent<'_>) {
-    if event.stage != RenderLevelStage::AfterLevel {
-        return;
-    }
-    let usage = event.draw.usage();
-    let avail = usage.line_capacity.saturating_sub(usage.lines) as usize;
-    if avail == 0 {
-        return;
-    }
+pub fn on_submit_custom_geometry(state: &ModState, event: &mut SubmitCustomGeometryEvent<'_>) {
     let batch = {
         let mut cli = state.client();
         if !(cli.ultimine_key_pressed && cli.can_ultimine) || cli.shape_blocks.is_empty() {
@@ -30,24 +22,21 @@ pub fn on_render_level_stage(state: &ModState, event: &mut RenderLevelStageEvent
         let edges = &cli.cached_edges;
         let mut batch: Vec<WorldLine> = edges
             .iter()
-            .take(avail)
             .map(|e| WorldLine::new(e.from, e.to, 0xFFFF_FFFF, 2.0, WorldDepth::Tested))
             .collect();
         let alpha = cli.config.preview_line_alpha;
         if alpha > 0 {
             let color = (u32::from(alpha) << 24) | 0x00FF_FFFF;
-            let room = avail - batch.len();
             batch.extend(
                 edges
                     .iter()
-                    .take(room)
                     .map(|e| WorldLine::new(e.from, e.to, color, 1.0, WorldDepth::ThroughWalls)),
             );
         }
         batch
     };
     if !batch.is_empty() {
-        // A refused batch (capacity raced by another mod) just skips this frame's outline.
+        // A refused batch (a non-finite edge) just skips this frame's outline.
         let _ = event.draw.lines(&batch);
     }
 }

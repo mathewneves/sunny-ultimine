@@ -3,9 +3,8 @@
 use std::sync::atomic::Ordering;
 
 use mod_api::{
-    BlockHit, BlockUpdateFlags, EquipmentSlot, Flow, Hand, Host, HostSide, Identifier,
-    InteractionResult, ItemStack, LevelRef, PlayerRef, RightClickBlockEvent, ServerHost,
-    SoundSource,
+    BlockHit, BlockUpdateFlags, EquipmentSlot, Flow, Hand, Host, HostSide, InteractionResult,
+    ItemStack, LevelRef, PlayerRef, RightClickBlockEvent, ServerHost, SoundSource,
 };
 use sunny_ultimine_core::matcher::MatcherKind;
 use sunny_ultimine_core::protocol::TimeSyncKind;
@@ -19,6 +18,12 @@ use crate::server_world::{
     is_tool_too_damaged, main_and_offhand,
 };
 use crate::state::{ModState, epoch_millis, face_from_normal};
+use crate::tags::item_in_tag_str;
+
+/// `LevelEvent.PARTICLES_WAX_OFF`: the particles an axe makes unwaxing copper.
+const LEVEL_EVENT_WAX_OFF: i32 = 3004;
+/// `LevelEvent.PARTICLES_SCRAPE`: the particles an axe makes scraping oxidized copper.
+const LEVEL_EVENT_SCRAPE: i32 = 3005;
 
 /// Clears the right-click re-entrancy flag when dropped, on every return path.
 struct ReentryGuard<'a>(&'a ModState);
@@ -35,15 +40,6 @@ fn held(host: &dyn Host, player: PlayerRef, hand: Hand) -> Option<ItemStack> {
         Hand::Main => main,
         Hand::Off => off,
     }
-}
-
-fn item_in_tag(host: &dyn Host, stack: &ItemStack, tag: &str) -> bool {
-    let tags = host.tags();
-    Identifier::parse(tag)
-        .ok()
-        .and_then(|id| tags.key(&id))
-        .and_then(|t| tags.is_in_tag(stack.item(), t))
-        .unwrap_or(false)
 }
 
 /// Applies the held tool's transformation (strip, scrape, unwax, flatten, till) to each of `blocks`
@@ -99,10 +95,10 @@ fn transform_blocks(
         // The engine names these level events by their particle (`block_particles.rs`).
         match preview.particle.as_str() {
             "wax_off" => {
-                level.level_event(host, 3004, p, 0);
+                level.level_event(host, LEVEL_EVENT_WAX_OFF, p, 0);
             }
             "scrape" => {
-                level.level_event(host, 3005, p, 0);
+                level.level_event(host, LEVEL_EVENT_SCRAPE, p, 0);
             }
             _ => {}
         }
@@ -191,7 +187,7 @@ pub fn execute_right_click(
         if did_work > 0 {
             break;
         }
-        let holds = held(&*host, player, hand).is_some_and(|s| item_in_tag(&*host, &s, tag));
+        let holds = held(&*host, player, hand).is_some_and(|s| item_in_tag_str(&*host, &s, tag));
         if enabled && holds {
             did_work = transform_blocks(
                 host,
@@ -221,7 +217,8 @@ pub fn execute_right_click(
         living.swing(host, hand, true);
     }
     if !creative {
-        let xp = (did_work - 1) as f64 * effective_experience(&*host, player, &cfg);
+        let xp =
+            (did_work - 1) as f64 * effective_experience(&*host, player, cfg.experience_per_block);
         {
             let mut srv = state.server();
             srv.cooldowns.set(uuid, epoch_millis());

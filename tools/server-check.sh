@@ -9,10 +9,8 @@
 # A scenario file holds one command per line, "wait" lines, "#" comments and "expect <extended regex>" lines.
 # Each expect must match a line of the server log after the run, or the script exits 1 naming it.
 set -eu
-# SUNNY_ULTIMINE_INSTANCE picks the build (default sunny-ultimine); SUNRISE_LAUNCHER the launcher (default: on PATH).
+# SUNNY_ULTIMINE_INSTANCE picks the build (default sunny-ultimine).
 instance="${SUNNY_ULTIMINE_INSTANCE:-sunny-ultimine}"
-launcher="${SUNRISE_LAUNCHER:-$(command -v sunrise-launcher || echo sunrise-launcher)}"
-[ -x "$launcher" ] || { echo "server-check: no Sunrise launcher at $launcher (set SUNRISE_LAUNCHER)"; exit 1; }
 data="${SUNRISE_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/sunrise/launcher}"
 cache="${SUNRISE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/sunrise}/sunny-ultimine"
 # One Python process resolves the build and asks the system for a free port.
@@ -32,7 +30,8 @@ with socket.socket() as sock:
 ' "${SUNNY_ULTIMINE_BUILD:-}" "$data" "$instance")"
 build="${build_and_port% *}"
 port="${build_and_port##* }"
-[ -x "$data/versions/$build/sunrise-server" ] || { echo "no $instance build ($build)"; exit 1; }
+server_bin="$data/versions/$build/sunrise-server"
+[ -x "$server_bin" ] || { echo "no $instance build ($build)" >&2; exit 1; }
 # Dev-only console commands stand in for a player's input here.
 export SUNNY_ULTIMINE_DEV=1
 # SUNNY_ULTIMINE_CHECK_DIR=<folder> keeps the world between runs (save/reload checks); otherwise a temp folder.
@@ -58,13 +57,17 @@ fi
 # A bad pace would only make each sleep fail while the run went on.
 case "${SUNNY_ULTIMINE_PACE:-0.1}" in ''|.|*[!0-9.]*|*.*.*) echo "server-check: bad pace '${SUNNY_ULTIMINE_PACE}'"; exit 2 ;; esac
 mkdir -p "$dir/game"
-echo "eula=true" > "$dir/game/eula.txt"
-printf 'server-port=%s\nonline-mode=false\nlevel-seed=1\npause-when-empty-seconds=0\n' "$port" > "$dir/game/server.properties"
+if [ ! -f "$dir/game/server.properties" ]; then
+  "$server_bin" --dir "$dir/game" init --eula --world world --seed 1 --port "$port" --no-whitelist --offline --yes >/dev/null 2>&1
+  printf 'pause-when-empty-seconds=0\n' >> "$dir/game/server.properties"
+else
+  sed -i "s/^server-port=.*/server-port=$port/" "$dir/game/server.properties"
+fi
 log="$dir/server.log"
 : > "$log"
-# A machine-wide cap on servers (SUNNY_ULTIMINE_SLOTS, default 4, about 1.7 GB each).
+# A machine-wide cap on servers (SUNNY_ULTIMINE_SLOTS, default 1, because sunrise-server binds its web panel on 127.0.0.1:8130).
 # The slot's lock is held by fd 9 until this script exits.
-until for n in $(seq 1 "${SUNNY_ULTIMINE_SLOTS:-4}"); do exec 9> "$cache/server.$n.lock"; flock -n 9 && break; done; do sleep 2; done
+until for n in $(seq 1 "${SUNNY_ULTIMINE_SLOTS:-1}"); do exec 9> "$cache/server.$n.lock"; flock -n 9 && break; done; do sleep 2; done
 cd "$dir/game"
 status=0
 {
@@ -74,7 +77,7 @@ status=0
   echo "forceload add 0 0"; sleep "${SUNNY_ULTIMINE_PACE:-0.1}"
   while IFS= read -r c; do if [ "$c" = wait ]; then sleep 1; else echo "$c"; sleep "${SUNNY_ULTIMINE_PACE:-0.1}"; fi; done < "$dir/commands"
   echo stop
-} | timeout 300 "$launcher" server --dir "$dir/game" --version "$build" --accept-eula \
+} | timeout 300 "$server_bin" --dir "$dir/game" run \
   > "$log" 2>&1 || status=$?
 grep -v "OFFLINE\|authenticate\|internet access\|online-mode\|Saving chunks" "$log" || true
 fail=0

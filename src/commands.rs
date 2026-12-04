@@ -1,11 +1,12 @@
 //! `/sunny_ultimine` (status, shape, config) and, when `SUNNY_ULTIMINE_DEV=1`, the
 //! headless-check `/sunny_ultimine_dev`.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use mod_api::{
     Command, CommandArgumentValue as V, CommandInvocation, CommandRegistration, CommandSource,
-    ConfigPath, Host, PlayerRef, ServerHost, Text,
+    Host, PlayerRef, ServerHost, Text,
 };
 use sunny_ultimine_core::cooldown::is_on_cooldown;
 use sunny_ultimine_core::shapes::ShapeId;
@@ -93,11 +94,13 @@ fn reply(host: &mut dyn ServerHost, source: &CommandSource, line: &str) {
     }
 }
 
-fn save_config(host: &dyn Host, toml: &str) -> Result<(), String> {
-    let path = ConfigPath::new(SERVER_CONFIG_FILE).map_err(|e| format!("{e:?}"))?;
-    host.config_files()
-        .write(&path, toml.as_bytes())
-        .map_err(|e| format!("{e:?}"))
+/// Writes `toml` to the file the server config was loaded from, else `config/<SERVER_CONFIG_FILE>`.
+fn save_config(host: &dyn Host, path: Option<PathBuf>, toml: &str) -> Result<(), String> {
+    let path = path.unwrap_or_else(|| host.config_dir().join(SERVER_CONFIG_FILE));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{e:?}"))?;
+    }
+    std::fs::write(&path, toml).map_err(|e| format!("{e:?}"))
 }
 
 fn run_main(
@@ -127,11 +130,12 @@ fn run_main(
                     (
                         srv.config.get_field(key).unwrap_or_default(),
                         srv.config.to_toml(),
+                        srv.config_path.clone(),
                     )
                 })
             };
             match result {
-                Ok((new_value, toml)) => match save_config(&*host, &toml) {
+                Ok((new_value, toml, path)) => match save_config(&*host, path, &toml) {
                     Ok(()) => format!("{key} = {new_value}"),
                     Err(e) => format!("{key} = {new_value} (not saved: {e})"),
                 },
@@ -313,6 +317,7 @@ mod dev {
         ];
         let mut items: BTreeMap<String, u32> = BTreeMap::new();
         let mut item_entities = 0usize;
+        let (mut xp_orbs, mut xp_total) = (0usize, 0i64);
         if let Some(level) = host.level("minecraft:overworld") {
             let _ = level.visit_entities_in(&*host, min, max, &mut |entity| {
                 if let Some(ie) = host.item_entity(entity)
@@ -325,13 +330,14 @@ mod dev {
                 }
                 std::ops::ControlFlow::Continue(())
             });
+            let _ = level.visit_experience_orbs(&*host, min, max, &mut |orb| {
+                xp_orbs += 1;
+                if let (Ok(value), Ok(count)) = (orb.value(&*host), orb.count(&*host)) {
+                    xp_total += i64::from(value) * i64::from(count);
+                }
+                std::ops::ControlFlow::Continue(())
+            });
         }
-        let orbs = host.experience_orbs("minecraft:overworld", min, max);
-        let xp_orbs = orbs.len();
-        let xp_total: i64 = orbs
-            .iter()
-            .map(|o| i64::from(o.value) * i64::from(o.count))
-            .sum();
         let list: Vec<String> = items
             .into_iter()
             .map(|(id, count)| format!("{id}x{count}"))

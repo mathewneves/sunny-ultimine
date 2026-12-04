@@ -20,13 +20,12 @@ pub mod tags;
 use std::sync::Arc;
 
 use mod_api::{
-    AddServerReloadListenersEvent, BlockDropsEvent, BreakBlockEvent, ClientDisconnectingEvent,
-    ClientHost, ClientTickPostEvent, ConfigContext, ConfigLoadingEvent, ConfigReloadingEvent,
-    ConfigUnloadingEvent, Flow, Hooks, HostSide, LevelHost, MouseScrollingEvent,
-    PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerTickPostEvent, RegisterCommandsEvent,
-    RegisterConfigsEvent, RegisterGuiLayersEvent, Registrar, RegistrationContext, ReloadContext,
-    RenderLevelStageEvent, RightClickBlockEvent, ServerHost, ServerTickEvent, ServerTickPhase,
-    SettingChangedEvent, TagsUpdatedEvent,
+    AddServerReloadListenersEvent, BlockDropsEvent, BreakBlockEvent, ClientHost,
+    ClientPlayerLoggingOutEvent, ClientTickPostEvent, Flow, Hooks, Host, HostSide, LevelHost,
+    MouseScrollingEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerTickPostEvent,
+    RegisterCommandsEvent, RegisterGuiLayersEvent, Registrar, RegistrationContext, ReloadContext,
+    RightClickBlockEvent, ServerHost, ServerTickEvent, ServerTickPhase, SettingChangedEvent,
+    SubmitCustomGeometryEvent, TagsUpdatedEvent,
 };
 
 use state::ModState;
@@ -44,25 +43,10 @@ impl Hooks for SunnyUltimineMod {
         attributes::register_attributes(r);
         client_input::register_key_mappings(r);
         settings::register_settings(r);
+        settings::register_configs(r, &self.state);
     }
 
-    fn register_configs(&self, _host: &dyn ConfigContext, event: &mut RegisterConfigsEvent<'_>) {
-        settings::on_register_configs(event);
-    }
-
-    fn config_loading(&self, _host: &dyn ConfigContext, event: &mut ConfigLoadingEvent<'_>) {
-        settings::on_config_loading(&self.state, event);
-    }
-
-    fn config_reloading(&self, _host: HostSide<'_>, event: &mut ConfigReloadingEvent<'_>) {
-        settings::on_config_reloading(&self.state, event);
-    }
-
-    fn config_unloading(&self, _host: &mut dyn ServerHost, event: &mut ConfigUnloadingEvent<'_>) {
-        settings::on_config_unloading(&self.state, event);
-    }
-
-    fn setting_changed(&self, host: &mut dyn ClientHost, event: &mut SettingChangedEvent<'_>) {
+    fn setting_changed(&self, host: &dyn Host, event: &mut SettingChangedEvent<'_>) {
         settings::on_setting_changed(host, &self.state, event);
     }
 
@@ -126,7 +110,11 @@ impl Hooks for SunnyUltimineMod {
         client_input::on_client_tick_post(host, &self.state);
     }
 
-    fn client_disconnecting(&self, _host: &dyn ClientHost, _event: &mut ClientDisconnectingEvent) {
+    fn client_player_logging_out(
+        &self,
+        _host: &mut dyn ClientHost,
+        _event: &mut ClientPlayerLoggingOutEvent,
+    ) {
         client_input::on_client_disconnecting(&self.state);
     }
 
@@ -134,8 +122,12 @@ impl Hooks for SunnyUltimineMod {
         client_input::on_mouse_scrolling(host, &self.state, event)
     }
 
-    fn render_level_stage(&self, _host: &dyn ClientHost, event: &mut RenderLevelStageEvent<'_>) {
-        client_outline::on_render_level_stage(&self.state, event);
+    fn submit_custom_geometry(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut SubmitCustomGeometryEvent<'_>,
+    ) {
+        client_outline::on_submit_custom_geometry(&self.state, event);
     }
 }
 

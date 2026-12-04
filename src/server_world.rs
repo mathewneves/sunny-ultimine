@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use mod_api::{
-    BlockState, ClipHit, EquipmentSlot, Host, HostBlockStates, ItemStack, LevelRef, PlayerRef,
-    ServerHost,
+    BlockKey, BlockState, ClipHit, EquipmentSlot, Host, HostBlockStates, ItemStack, LevelRef,
+    PlayerRef, ServerHost, TagKey,
 };
 use sunny_ultimine_core::config::SyncedServerConfig;
 use sunny_ultimine_core::cooldown::{is_on_cooldown, remaining_ms};
@@ -22,8 +22,8 @@ use crate::crops::{bush_type, looks_like_crop};
 use crate::net::{send_server_config, send_shape, send_sync_time};
 use crate::state::{ModState, TagIndex, epoch_millis, face_from_block_face, face_from_entity_dir};
 use crate::tags::{
-    BLOCK_WHITELIST, EXCLUDED_BLOCKS, EXCLUDED_TOOLS, EXCLUDED_TOOLS_STRICT, INCLUDED_TOOLS,
-    block_in_tag_str, ensure_tag_index, item_in_tag_str,
+    EXCLUDED_TOOLS, EXCLUDED_TOOLS_STRICT, INCLUDED_TOOLS, block_in_tag, ensure_tag_index,
+    item_in_tag_str,
 };
 use sunny_ultimine_core::config::ServerConfig;
 
@@ -36,7 +36,10 @@ pub fn ray_trace_player(host: &dyn Host, player: PlayerRef) -> Option<ClipHit> {
     if player.is_creative(host) == Some(true) {
         dist += 0.5;
     }
-    player.entity().pick(host, dist).filter(|hit| !hit.miss)
+    player
+        .entity()
+        .pick(host, dist, false)
+        .filter(|hit| !hit.miss)
 }
 
 /// Whether `stack` has `prevent_tool_break` or fewer uses left (0 disables the check).
@@ -68,7 +71,8 @@ pub fn main_and_offhand(
     )
 }
 
-fn is_tool(host: &dyn Host, stack: &ItemStack) -> bool {
+/// Whether `stack` counts as a tool for `require_tool`; side-neutral, so the client HUD uses it too.
+pub fn is_tool(host: &dyn Host, stack: &ItemStack) -> bool {
     stack
         .components()
         .is_some_and(|c| c.as_nbt().contains_key(&"minecraft:tool".into()))
@@ -115,7 +119,8 @@ pub fn fake_blocked(host: &dyn Host, state: &ModState, player: PlayerRef) -> boo
     player.is_fake(host).unwrap_or(false)
 }
 
-/// `#sunny_ultimine:excluded_tools/strict` in either hand, or `#sunny_ultimine:excluded_tools` in the main hand.
+/// `#sunny_ultimine:excluded_tools/strict` in either hand, or `#sunny_ultimine:excluded_tools` in the
+/// main hand; side-neutral, so the client HUD uses it too.
 pub fn holds_excluded_tool(host: &dyn Host, player: PlayerRef) -> bool {
     let (main, off) = main_and_offhand(host, player);
     let strict = |s: &Option<ItemStack>| {
@@ -178,24 +183,26 @@ pub fn can_ultimine_server(
     CanUltimineResult::Allowed
 }
 
+/// `BlockState.isAir()`: air, cave air and void air.
 fn is_air(host: &dyn Host, state: BlockState) -> bool {
-    matches!(
-        state.block().id(host),
-        Some("minecraft:air" | "minecraft:cave_air" | "minecraft:void_air")
-    )
+    host.block_states().is_air(state).unwrap_or(false)
 }
 
 /// Air, or a `LiquidBlock`: a fluid with no outline (waterlogged blocks keep theirs).
 fn is_air_or_liquid(host: &dyn Host, state: BlockState) -> bool {
     is_air(host, state)
-        || (host.state_fluid_state(state).is_some_and(|f| !f.is_empty())
-            && host.state_outline(state).is_some_and(|o| o.is_empty()))
+        || (state
+            .fluid_state(&host.block_states())
+            .is_some_and(|f| !f.is_empty())
+            && state
+                .outline(&host.block_states())
+                .is_some_and(|o| o.is_empty()))
 }
 
 fn tags_match(
     host: &dyn Host,
     any: bool,
-    tags: &[String],
+    tags: &[TagKey<BlockKey>],
     orig: BlockState,
     cand: BlockState,
 ) -> bool {
@@ -205,8 +212,8 @@ fn tags_match(
             && !host.block_states().has_block_entity(cand).unwrap_or(false);
     }
     tags.iter()
-        .filter(|t| block_in_tag_str(host, orig.block(), t))
-        .any(|t| block_in_tag_str(host, cand.block(), t))
+        .filter(|&&t| block_in_tag(host, orig.block(), Some(t)))
+        .any(|&t| block_in_tag(host, cand.block(), Some(t)))
 }
 
 /// Whether `cand` may join a selection that started at `orig` under `matcher`.
@@ -218,10 +225,10 @@ pub fn check_block_matches(
     cand: BlockState,
 ) -> bool {
     let block = cand.block();
-    if !tag_index.whitelist_empty && !block_in_tag_str(host, block, BLOCK_WHITELIST) {
+    if !tag_index.whitelist_empty && !block_in_tag(host, block, tag_index.whitelist) {
         return false;
     }
-    if block_in_tag_str(host, block, EXCLUDED_BLOCKS) {
+    if block_in_tag(host, block, tag_index.excluded) {
         return false;
     }
     match matcher {
@@ -323,7 +330,7 @@ pub fn compute_shape_blocks(
             query: &query,
         },
     );
-    let xp_per_block = effective_experience(host, player, &cfg);
+    let xp_per_block = effective_experience(host, player, cfg.experience_per_block);
     if xp_per_block > 0.0 && !player.is_creative(host).unwrap_or(false) {
         let total = player
             .experience(host)
